@@ -137,12 +137,18 @@ cat > "${PREFIX}/conf/nginx.conf" <<'EOF'
 user nginx;
 # 自动使用 CPU 核数创建工作进程。
 worker_processes auto;
+# 提高工作进程可打开的文件描述符上限。
+worker_rlimit_nofile 65535;
 # 主进程 PID 文件。
 pid logs/nginx.pid;
 
 events {
     # 每个工作进程允许同时处理的连接数。
     worker_connections 4096;
+    # Linux 使用 epoll 提高高并发连接下的事件处理效率。
+    use epoll;
+    # 尽可能一次接收多个新连接。
+    multi_accept on;
 }
 
 http {
@@ -151,7 +157,38 @@ http {
     default_type application/octet-stream;
     # 启用高效文件发送。
     sendfile on;
+    # 配合 sendfile 减少小数据包数量。
+    tcp_nopush on;
+    # 保持交互请求的低延迟。
+    tcp_nodelay on;
     keepalive_timeout 65;
+    keepalive_requests 1000;
+
+    # 隐藏 Nginx 版本号，减少指纹信息泄露。
+    server_tokens off;
+    # 限制单次请求体大小，按业务需要调整。
+    client_max_body_size 20m;
+    client_header_timeout 15s;
+    client_body_timeout 30s;
+    send_timeout 30s;
+    reset_timedout_connection on;
+
+    # 缓存常用文件元数据，减少频繁 stat 调用。
+    open_file_cache max=10000 inactive=30s;
+    open_file_cache_valid 60s;
+    open_file_cache_min_uses 2;
+    open_file_cache_errors on;
+
+    # 隐藏后端服务常见的技术栈响应头。
+    proxy_hide_header Server;
+    proxy_hide_header X-Powered-By;
+
+    # 对文本类响应启用压缩，减少网络传输量。
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_vary on;
+    gzip_types text/plain text/css text/xml application/json application/javascript application/xml application/rss+xml image/svg+xml;
 
     # 默认访问日志格式，保留常用 combined 格式字段。
     # escape=json 会对字段中的特殊字符进行 JSON 转义。
@@ -215,6 +252,13 @@ server {
 
     ssl_certificate /etc/nginx/ssl/example.com/fullchain.pem;
     ssl_certificate_key /etc/nginx/ssl/example.com/privkey.pem;
+    # 仅启用当前仍被广泛支持的 TLS 版本。
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 10m;
+    ssl_session_tickets off;
+    # TLS 1.3 使用自身的密码套件协商机制。
+    ssl_prefer_server_ciphers off;
 
     location / {
         proxy_pass http://127.0.0.1:8080;
@@ -327,6 +371,7 @@ Wants=network-online.target
 [Service]
 Type=forking
 PIDFile=${PREFIX}/logs/nginx.pid
+LimitNOFILE=65535
 ExecStartPre=${PREFIX}/sbin/nginx -t -c ${PREFIX}/conf/nginx.conf
 ExecStart=${PREFIX}/sbin/nginx -c ${PREFIX}/conf/nginx.conf
 ExecReload=${PREFIX}/sbin/nginx -s reload
